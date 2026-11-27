@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarClock, Layers, Wand2, Plus, Trash2, ShieldAlert, Brain, ImagePlus, Link2, Save, RotateCcw, X, Wallet,
-  TrendingUp, TrendingDown, AlertTriangle, ClipboardPaste, NotebookPen, ScanText, CheckCircle2, Loader2,
+  TrendingUp, TrendingDown, AlertTriangle, ClipboardPaste, NotebookPen, ScanText, Loader2,
 } from 'lucide-react';
 import { Card, CardHeader, Field, Modal, PnL, Segmented, cx, useToast } from '../components/ui';
-import { groupRows, impliedContract, normalizePair, readTradesFromImage } from '../lib/ocr';
+import { journalGroups, impliedContract, normalizePair, readTradesFromImage, shiftRows } from '../lib/ocr';
 import { PageTitle } from '../components/fx';
 import { useJournal } from '../lib/useJournal';
-import { normalizeTrade, riskPlan, layerPnl, layerStats } from '../lib/calc';
+import { normalizeTrade, riskPlan, layerPnl, layerStats, layerDir } from '../lib/calc';
 import { allTags } from '../lib/constants';
 import { PAIR_PRESETS } from '../lib/constants';
 import { money, num, nowTime, pct, todayStr, uid, priceFmt, lotsFmt, round } from '../lib/format';
@@ -50,7 +50,7 @@ function toForm(t, asCopy, settings, capital) {
     direction: t.direction,
     setup: t.setup,
     capitalBefore: asCopy ? s(capital) : s(t.capitalBefore),
-    layers: t.layers.map((l) => ({ id: uid(), price: s(l.price), lots: s(l.lots), exit: asCopy ? '' : s(l.exit) })),
+    layers: t.layers.map((l) => ({ id: uid(), price: s(l.price), lots: s(l.lots), exit: asCopy ? '' : s(l.exit), ...(l.dir ? { dir: l.dir } : {}), ...(l.ticket && !asCopy ? { ticket: l.ticket } : {}) })),
     exitPrice: asCopy ? '' : s(t.exitPrice),
     sl: s(t.sl),
     tp: s(t.tp),
@@ -175,22 +175,54 @@ export default function NewTrade({ navigate, params }) {
   };
 
   /* ----- broker screenshot scan ----- */
-  const runScan = async (file) => {
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      toast('Please choose an image file.', { tone: 'error' });
+  /** Groups rows by the journal rule: setups over 3 layers stand alone, the day's smaller ones merge. */
+  const groupScanRows = (rows) => {
+    const groupOf = {};
+    journalGroups(rows).forEach((g, gi) => g.forEach((i) => (groupOf[i] = gi + 1)));
+    return rows.map((r, i) => ({ ...r, group: groupOf[i] || 1 }));
+  };
+
+  const runScan = async (fileList) => {
+    const files = [...(fileList || [])].filter((f) => f.type.startsWith('image/'));
+    if (!files.length) {
+      if (fileList?.length) toast('Please choose image files.', { tone: 'error' });
       return;
     }
-    setScan({ busy: true, progress: 0, rows: [] });
+    setScan({ busy: true, progress: 0, rows: [], files: files.length, fileNo: 1 });
     try {
-      const { rows } = await readTradesFromImage(file, (p) => setScan((x) => (x ? { ...x, progress: p } : x)));
+      let rows = [];
+      for (let k = 0; k < files.length; k++) {
+        setScan((x) => (x ? { ...x, fileNo: k + 1, progress: 0 } : x));
+        const res = await readTradesFromImage(files[k], (p) => setScan((x) => (x ? { ...x, progress: p } : x)));
+        rows.push(...res.rows);
+      }
+      // Same position seen twice (overlapping screenshots) or already journaled: keep it once / skip it.
+      const known = new Set(trades.flatMap((t) => t.layers.map((l) => l.ticket).filter(Boolean)));
+      const seen = new Set();
+      let skipped = 0;
+      rows = rows.filter((r) => {
+        if (!r.ticket) return true;
+        if (known.has(r.ticket)) {
+          skipped++;
+          return false;
+        }
+        if (seen.has(r.ticket)) return false;
+        seen.add(r.ticket);
+        return true;
+      });
       if (!rows.length) {
-        setScan({ busy: false, rows: [], error: 'No trades found. Use a screenshot of the History tab showing "XAUUSD sell 0.01" rows with entry → exit prices.' });
+        setScan({
+          busy: false,
+          rows: [],
+          error: skipped
+            ? `All ${skipped} positions in ${files.length > 1 ? 'these screenshots' : 'this screenshot'} are already in your journal.`
+            : 'No trades found. Use a screenshot of the MT5 History tab (desktop or phone) showing the buy/sell rows with prices.',
+        });
         return;
       }
-      const groupOf = {};
-      groupRows(rows).forEach((g, gi) => g.forEach((i) => (groupOf[i] = gi + 1)));
-      setScan({ busy: false, rows: rows.map((r, i) => ({ ...r, id: uid(), entry: s(r.entry), exit: s(r.exit), lots: s(r.lots), group: groupOf[i] || 1 })) });
+      rows = shiftRows(rows, settings.brokerOffsetHours ?? 8);
+      const numeric = rows.map((r) => ({ ...r, id: uid(), entry: s(r.entry), exit: s(r.exit), lots: s(r.lots) }));
+      setScan({ busy: false, skipped, rows: groupScanRows(numeric) });
     } catch (e) {
       setScan({ busy: false, rows: [], error: `Could not read the screenshot (${e.message}). The text reader needs internet the first time.` });
     }
@@ -209,8 +241,9 @@ export default function NewTrade({ navigate, params }) {
     .sort((a, b) => a - b)
     .map((g) => {
       const rows = scanRows.filter((r) => r.group === g);
-      const direction = rows.filter((r) => r.direction === 'SELL').length >= rows.length / 2 ? 'SELL' : 'BUY';
+      // A merged trade takes the side of its first position; each layer keeps its own side.
       const dated = rows.filter((r) => r.ts != null).sort((a, b) => a.ts - b.ts)[0];
+      const direction = (dated || rows[0]).direction;
       return {
         g,
         rows,
@@ -223,25 +256,28 @@ export default function NewTrade({ navigate, params }) {
         pair: normalizePair(rows.find((r) => r.symbol)?.symbol),
       };
     });
-  const anyMixed = scanGroups.some((g) => g.mixed);
   const updateScanRow = (id, patch) => setScan((x) => ({ ...x, rows: x.rows.map((r) => (r.id === id ? { ...r, ...patch } : r)) }));
   const moveRow = (id, to) => {
     const next = to === 'new' ? Math.max(0, ...scanRows.map((r) => r.group)) + 1 : Number(to);
     updateScanRow(id, { group: next });
   };
-  const mergeScan = () => setScan((x) => ({ ...x, rows: x.rows.map((r) => ({ ...r, group: r.direction === 'SELL' ? 1 : 2 })) }));
-  const autoSplitScan = () =>
-    setScan((x) => {
-      const groupOf = {};
-      groupRows(numericRows(x.rows)).forEach((g, gi) => g.forEach((i) => (groupOf[i] = gi + 1)));
-      return { ...x, rows: x.rows.map((r, i) => ({ ...r, group: groupOf[i] || 1 })) };
-    });
-  const groupLayers = (grp) => grp.rows.map((r) => ({ id: uid(), price: r.entry, lots: r.lots || s(settings.defaultLot), exit: r.exit }));
+  const mergeScan = () => setScan((x) => ({ ...x, rows: x.rows.map((r) => ({ ...r, group: 1 })) }));
+  const autoSplitScan = () => setScan((x) => ({ ...x, rows: groupScanRows(x.rows) }));
+  const groupLayers = (grp) =>
+    grp.rows.map((r) => ({
+      id: uid(),
+      price: r.entry,
+      lots: r.lots || s(settings.defaultLot),
+      exit: r.exit,
+      ...(r.direction !== grp.direction ? { dir: r.direction } : {}),
+      ...(r.ticket ? { ticket: r.ticket } : {}),
+    }));
 
   /** Load one detected trade into the form so notes, tags and a chart can be added before saving. */
   const applyScan = (grp) => {
     set({
       direction: grp.direction,
+      ...(grp.date ? { date: grp.date, time: grp.time || '' } : {}),
       ...(grp.pair ? { pair: grp.pair } : {}),
       layers: groupLayers(grp),
       exitPrice: '',
@@ -261,7 +297,7 @@ export default function NewTrade({ navigate, params }) {
     ordered.forEach((grp) => {
       const layers = groupLayers(grp).filter((l) => num(l.price) != null && num(l.lots) > 0);
       const lots = layers.reduce((a, l) => a + num(l.lots), 0);
-      const avgExit = lots && layers.every((l) => num(l.exit) != null) ? layers.reduce((a, l) => a + num(l.exit) * num(l.lots), 0) / lots : null;
+      const avgExit = !grp.mixed && lots && layers.every((l) => num(l.exit) != null) ? layers.reduce((a, l) => a + num(l.exit) * num(l.lots), 0) / lots : null;
       const trade = normalizeTrade(
         {
           date: grp.date || form.date,
@@ -287,7 +323,7 @@ export default function NewTrade({ navigate, params }) {
     try {
       localStorage.removeItem(DRAFT_KEY);
     } catch { /* ignore */ }
-    toast(`Saved ${ordered.length} trades from screenshot`);
+    toast(`Saved ${ordered.length} trade${ordered.length === 1 ? '' : 's'} from screenshot. Add reasons and tags in the Ledger.`);
     setScan(null);
     navigate('history');
   };
@@ -469,7 +505,7 @@ export default function NewTrade({ navigate, params }) {
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.preventDefault();
-                runScan(e.dataTransfer.files?.[0]);
+                runScan(e.dataTransfer.files);
               }}
               className="mb-3 flex w-full items-center gap-3 rounded-xl border border-sky-500/25 bg-sky-500/[0.06] p-3 text-left transition hover:bg-sky-500/[0.1] active:scale-[0.99]"
             >
@@ -477,17 +513,18 @@ export default function NewTrade({ navigate, params }) {
                 <ScanText size={20} />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block text-sm font-semibold text-sky-100">Scan broker screenshot</span>
-                <span className="block text-xs text-zinc-400">Upload your MT4/MT5 history screenshot. Layers, lots and exits fill in automatically.</span>
+                <span className="block text-sm font-semibold text-sky-100">Scan broker screenshots</span>
+                <span className="block text-xs text-zinc-400">MT5 desktop or phone History. Pick one day or the whole week: dates, times, layers and exits fill in automatically.</span>
               </span>
             </button>
             <input
               ref={scanRef}
               type="file"
               accept="image/*"
+              multiple
               className="hidden"
               onChange={(e) => {
-                runScan(e.target.files?.[0]);
+                runScan(e.target.files);
                 e.target.value = '';
               }}
             />
@@ -550,10 +587,13 @@ export default function NewTrade({ navigate, params }) {
               </div>
               <div className="max-h-[360px] divide-y divide-white/[0.04] overflow-y-auto">
                 {form.layers.map((l, i) => {
-                  const lp = layerPnl({ price: num(l.price), lots: num(l.lots), exit: num(l.exit) }, { ...preview }, contract);
+                  const lp = layerPnl({ price: num(l.price), lots: num(l.lots), exit: num(l.exit), dir: l.dir }, { ...preview }, contract);
+                  const side = layerDir(l, form);
                   return (
                     <div key={l.id} className="grid grid-cols-[28px_1fr_0.8fr_1fr_28px] items-center gap-2 px-2.5 py-1.5">
-                      <span className="font-mono text-xs text-zinc-600">{i + 1}</span>
+                      <span className={cx('font-mono text-xs', side === form.direction ? 'text-zinc-600' : side === 'BUY' ? 'text-emerald-400' : 'text-rose-400')} title={side === form.direction ? undefined : `${side} layer`}>
+                        {side === form.direction ? i + 1 : side === 'BUY' ? '▲' : '▼'}
+                      </span>
                       <NumInput className="!px-2.5 !py-2 !text-sm" value={l.price} placeholder="price" onChange={(price) => updateLayer(l.id, { price })} aria-label={`Layer ${i + 1} entry`} />
                       <NumInput className="!px-2.5 !py-2 !text-sm" value={l.lots} placeholder="0.01" onChange={(lots) => updateLayer(l.id, { lots })} aria-label={`Layer ${i + 1} lots`} />
                       <div className="relative">
@@ -786,7 +826,9 @@ export default function NewTrade({ navigate, params }) {
         {scan?.busy ? (
           <div className="flex flex-col items-center gap-4 py-10">
             <Loader2 size={28} className="animate-spin text-sky-400" />
-            <div className="text-sm text-zinc-300">Reading your trades… {Math.round((scan.progress || 0) * 100)}%</div>
+            <div className="text-sm text-zinc-300">
+              Reading {scan.files > 1 ? `screenshot ${scan.fileNo} of ${scan.files}` : 'your trades'}… {Math.round((scan.progress || 0) * 100)}%
+            </div>
             <div className="h-1.5 w-56 overflow-hidden rounded-full bg-white/[0.06]">
               <div className="h-full rounded-full bg-sky-400 transition-all" style={{ width: `${Math.round((scan.progress || 0) * 100)}%` }} />
             </div>
@@ -808,7 +850,8 @@ export default function NewTrade({ navigate, params }) {
               </div>
             </div>
             <p className="mb-3 text-xs text-zinc-500">
-              Buys and sells become separate trades, and layers that closed at a different price are treated as a new setup. Use the Trade column to move a row if it guessed wrong.
+              A setup of more than 3 layers is its own trade; the day's smaller ones (buys and sells) are merged into one. Times are broker time +{settings.brokerOffsetHours ?? 8} h. Use the Trade column to move a row.
+              {scan.skipped > 0 && <span className="text-zinc-400"> {scan.skipped} position{scan.skipped > 1 ? 's' : ''} already in your journal skipped.</span>}
             </p>
             {contractMismatch && (
               <p className="mb-3 flex gap-2 rounded-lg border border-amber-500/20 bg-amber-500/[0.06] p-2.5 text-xs text-amber-200">
@@ -820,19 +863,20 @@ export default function NewTrade({ navigate, params }) {
               {scanGroups.map((grp, gi) => {
                 const flagged = grp.rows.filter((r) => !rowOk(r)).length;
                 return (
-                  <div key={grp.g} className={cx('overflow-hidden rounded-xl border', grp.mixed ? 'border-amber-500/40' : 'border-white/[0.08]')}>
+                  <div key={grp.g} className="overflow-hidden rounded-xl border border-white/[0.08]">
                     <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.06] bg-white/[0.03] px-3 py-2">
                       <span className="display text-sm font-bold uppercase tracking-wide text-white">Trade {gi + 1}</span>
-                      <span className={cx('rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold', grp.direction === 'BUY' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300')}>{grp.direction}</span>
+                      <span className={cx('rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold', grp.mixed ? 'bg-sky-500/15 text-sky-300' : grp.direction === 'BUY' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300')}>
+                        {grp.mixed ? 'BUY + SELL' : grp.direction}
+                      </span>
                       <span className="font-mono text-xs text-zinc-400">
                         {grp.rows.length} × · {lotsFmt(grp.lots)} lots{grp.date ? ` · ${grp.date.slice(5).replace('-', '/')} ${grp.time || ''}` : ''}
                       </span>
                       <PnL value={round(grp.pnl, 2)} cur={cur} className="ml-auto text-sm font-semibold" />
-                      <button type="button" className="rounded-lg border border-white/10 px-2 py-1 text-[11px] text-zinc-300 hover:bg-white/[0.06]" disabled={grp.mixed} onClick={() => applyScan(grp)}>
+                      <button type="button" className="rounded-lg border border-white/10 px-2 py-1 text-[11px] text-zinc-300 hover:bg-white/[0.06]" onClick={() => applyScan(grp)}>
                         Fill form
                       </button>
                     </div>
-                    {grp.mixed && <p className="bg-amber-500/[0.06] px-3 py-1.5 text-[11px] text-amber-200">This trade mixes buy and sell rows. Move them so each trade has one direction.</p>}
                     <table className="w-full table-fixed font-mono text-xs">
                       <thead className="text-[10px] uppercase tracking-wider text-zinc-500">
                         <tr>
@@ -898,22 +942,16 @@ export default function NewTrade({ navigate, params }) {
               })}
             </div>
             <div className="mt-3 flex items-center justify-between text-xs">
-              <span className="text-zinc-500">{scanGroups.length > 1 ? 'Each trade is saved as its own journal entry with the date from the screenshot.' : 'Fill the form to add notes, tags and a chart before saving.'}</span>
+              <span className="text-zinc-500">Each trade is saved with its date and first entry time. Add reasons later from the Ledger, or use Fill form to add them now.</span>
               <span className="font-mono text-zinc-400">
                 Total <PnL value={round(scanGroups.reduce((a, g) => a + g.pnl, 0), 2)} cur={cur} className="text-sm font-semibold" />
               </span>
             </div>
             <div className="mt-4 grid grid-cols-2 gap-3">
               <button type="button" className="btn-ghost" onClick={() => setScan(null)}>Cancel</button>
-              {scanGroups.length > 1 ? (
-                <button type="button" className="btn-primary" disabled={anyMixed} onClick={saveAllScanned}>
-                  <Save size={16} /> Save {scanGroups.length} trades
-                </button>
-              ) : (
-                <button type="button" className="btn-primary" disabled={!scanRows.length || anyMixed} onClick={() => applyScan(scanGroups[0])}>
-                  <CheckCircle2 size={16} /> Fill {scanRows.length} layers
-                </button>
-              )}
+              <button type="button" className="btn-primary" disabled={!scanRows.length} onClick={saveAllScanned}>
+                <Save size={16} /> Save {scanGroups.length} trade{scanGroups.length === 1 ? '' : 's'}
+              </button>
             </div>
           </>
         ) : null}

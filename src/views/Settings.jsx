@@ -230,6 +230,12 @@ export default function Settings() {
             onCommit={(weeklyTargetPct) => patch({ weeklyTargetPct: weeklyTargetPct > 0 ? weeklyTargetPct : 0 })}
             hint="Shown on the dashboard and calendar. 0 turns it off."
           />
+          <NumberSetting
+            label="Broker time offset (hours)"
+            value={settings.brokerOffsetHours ?? 8}
+            onCommit={(brokerOffsetHours) => patch({ brokerOffsetHours: Number.isFinite(brokerOffsetHours) ? brokerOffsetHours : 0 })}
+            hint="Added to times read from broker screenshots. STMarket server 12:22 = 20:22 Malaysia, so 8."
+          />
           <div className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-3">
             <div className="flex items-center gap-3">
               <Flame size={17} className="text-orange-400" />

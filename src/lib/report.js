@@ -1,4 +1,4 @@
-import { layerStats, layerPnl, resultOf, chrono } from './calc';
+import { layerStats, layerPnl, layerDir, isMixed, resultOf, chrono } from './calc';
 import { isMistake } from './constants';
 import { money, pct, priceFmt, lotsFmt, fmtDate, round, todayStr } from './format';
 import { imageSrc } from './image';
@@ -90,9 +90,9 @@ function overviewTable(list, cur) {
       dayRow = `<tr><td class="day" colspan="9">${esc(fmtDate(t.date, { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' }))}</td><td class="day r"><span class="${tone(dayNet)}">${money(dayNet, cur, { sign: true })}</span></td><td class="day">${day.length} trade${day.length === 1 ? '' : 's'}</td></tr>`;
     }
     return `${dayRow}<tr>
-      <td>${i + 1}</td><td>${esc(t.time || '—')}</td><td>${esc(t.pair)}</td><td>${t.direction === 'SELL' ? 'Sell' : 'Buy'}</td>
+      <td>${i + 1}</td><td>${esc(t.time || '—')}</td><td>${esc(t.pair)}</td><td>${isMixed(t) ? 'Buy + Sell' : t.direction === 'SELL' ? 'Sell' : 'Buy'}</td>
       <td>${esc(t.setup || '—')}</td><td class="r">${ls.count}</td><td class="r">${lotsFmt(ls.lots)}</td>
-      <td class="r">${ls.avg == null ? '—' : priceFmt(round(ls.avg, 3))}</td><td class="r">${priceFmt(avgExit(t))}</td>
+      <td class="r">${ls.avg == null || isMixed(t) ? '—' : priceFmt(round(ls.avg, 3))}</td><td class="r">${isMixed(t) ? "—" : priceFmt(avgExit(t))}</td>
       <td class="r"><span class="${tone(t.pnl)}">${money(t.pnl, cur, { sign: true })}</span></td><td>${RESULT_LABEL[resultOf(t)]}</td>
     </tr>`;
   });
@@ -116,8 +116,8 @@ function tradeBlock(t, n, cur, settings, img) {
     ['Result', RESULT_LABEL[resultOf(t)]],
     ['Layers', String(ls.count)],
     ['Total lots', lotsFmt(ls.lots)],
-    ['Avg entry', ls.avg == null ? '—' : priceFmt(round(ls.avg, 3))],
-    ['Avg exit', priceFmt(avgExit(t))],
+    ['Avg entry', ls.avg == null || isMixed(t) ? '—' : priceFmt(round(ls.avg, 3))],
+    ["Avg exit", isMixed(t) ? "—" : priceFmt(avgExit(t))],
     ['Stop loss', priceFmt(t.sl)],
     ['Take profit', priceFmt(t.tp)],
     ['Risk', t.risk ? money(t.risk, cur) : '—'],
@@ -137,9 +137,9 @@ function tradeBlock(t, n, cur, settings, img) {
       <table><thead><tr><th>#</th><th class="r">Entry</th><th class="r">Lots</th><th class="r">Exit</th><th class="r">P&amp;L</th></tr></thead>
       <tbody>${t.layers.map((l, i) => {
         const lp = layerPnl(l, t, t.contractSize);
-        return `<tr><td>${i + 1}</td><td class="r">${priceFmt(l.price)}</td><td class="r">${lotsFmt(l.lots)}</td><td class="r">${priceFmt(l.exit ?? t.exitPrice)}</td><td class="r"><span class="${tone(lp)}">${lp == null ? '—' : money(lp, cur, { sign: true })}</span></td></tr>`;
+        return `<tr><td>${i + 1}${isMixed(t) ? ` ${layerDir(l, t) === 'BUY' ? 'Buy' : 'Sell'}` : ''}</td><td class="r">${priceFmt(l.price)}</td><td class="r">${lotsFmt(l.lots)}</td><td class="r">${priceFmt(l.exit ?? t.exitPrice)}</td><td class="r"><span class="${tone(lp)}">${lp == null ? '—' : money(lp, cur, { sign: true })}</span></td></tr>`;
       }).join('')}</tbody>
-      <tfoot><tr><td>Total</td><td class="r">${ls.avg == null ? '—' : priceFmt(round(ls.avg, 3))}</td><td class="r">${lotsFmt(ls.lots)}</td><td></td><td class="r"><span class="${tone(t.pnl)}">${money(t.pnl, cur, { sign: true })}</span></td></tr></tfoot></table>
+      <tfoot><tr><td>Total</td><td class="r">${ls.avg == null || isMixed(t) ? '—' : priceFmt(round(ls.avg, 3))}</td><td class="r">${lotsFmt(ls.lots)}</td><td></td><td class="r"><span class="${tone(t.pnl)}">${money(t.pnl, cur, { sign: true })}</span></td></tr></tfoot></table>
       ${t.pnlMode === 'manual' ? '<p class="sub">Net P&amp;L entered manually.</p>' : ''}`
     : '';
 
@@ -153,7 +153,7 @@ function tradeBlock(t, n, cur, settings, img) {
   const link = t.imageLink ? `<p class="sub" style="margin-top:3pt">TradingView: ${esc(t.imageLink)}</p>` : '';
 
   return `<div class="trade">
-    <h3>Trade ${n} · ${esc(t.pair)} ${t.direction === 'SELL' ? 'Sell' : 'Buy'} · <span class="${tone(t.pnl)}">${money(t.pnl, cur, { sign: true })}</span></h3>
+    <h3>Trade ${n} · ${esc(t.pair)} ${isMixed(t) ? 'Buy + Sell' : t.direction === 'SELL' ? 'Sell' : 'Buy'} · <span class="${tone(t.pnl)}">${money(t.pnl, cur, { sign: true })}</span></h3>
     <table>${grid.join('')}</table>
     ${layers}
     ${tags}

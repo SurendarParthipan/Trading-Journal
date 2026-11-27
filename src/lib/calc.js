@@ -14,11 +14,17 @@ export function layerStats(layers) {
   return { lots: round(lots, 4), avg, count: v.length };
 }
 
+/** A layer's own side when a scanned trade mixes buys and sells, else the trade's. */
+export const layerDir = (layer, trade) => (layer.dir === 'BUY' || layer.dir === 'SELL' ? layer.dir : trade.direction);
+
+/** True when a trade holds both buy and sell layers (merged small scalps). */
+export const isMixed = (t) => t.layers.some((l) => layerDir(l, t) !== t.direction);
+
 /** P&L of one layer in account currency; null while it has no exit price. */
 export function layerPnl(layer, trade, contract) {
   const exit = num(layer.exit) ?? num(trade.exitPrice);
   if (exit == null || num(layer.price) == null || !num(layer.lots)) return null;
-  return (exit - num(layer.price)) * num(layer.lots) * contract * dirSign(trade.direction);
+  return (exit - num(layer.price)) * num(layer.lots) * contract * dirSign(layerDir(layer, trade));
 }
 
 /** Net P&L after fees, or null for an open trade. */
@@ -82,6 +88,8 @@ export function normalizeTrade(r, fallbackContract = 100) {
       price: num(l.price ?? l.entry),
       lots: num(l.lots ?? l.lot ?? l.size),
       exit: num(l.exit),
+      ...(l.dir === 'BUY' || l.dir === 'SELL' ? { dir: l.dir } : {}),
+      ...(l.ticket ? { ticket: String(l.ticket) } : {}),
     })),
     exitPrice: num(r.exitPrice ?? r.exit),
     sl: num(r.sl ?? r.stopLoss),

@@ -7,7 +7,7 @@ import { Card, PnL, ResultBadge, DirBadge, Segmented, Modal, ConfirmModal, Empty
 import Analytics from './Analytics';
 import { PageTitle } from '../components/fx';
 import { useJournal } from '../lib/useJournal';
-import { layerStats, layerPnl, newestFirst, resultOf } from '../lib/calc';
+import { layerStats, layerPnl, layerDir, isMixed, newestFirst, resultOf } from '../lib/calc';
 import { isMistake } from '../lib/constants';
 import { money, pct, priceFmt, lotsFmt, relDay, todayStr, addDays, fmtDate, round } from '../lib/format';
 import { imageSrc } from '../lib/image';
@@ -45,7 +45,7 @@ function TradeCard({ t, open, onToggle, onEdit, onCopy, onDelete, onReport, cur,
             {img && <ImageIcon size={13} className="text-zinc-500" />}
           </div>
           <div className="mt-0.5 truncate text-xs text-zinc-500">
-            {t.time || '--:--'} · {ls.count}× layer{ls.count === 1 ? '' : 's'} · {lotsFmt(ls.lots)} lots{t.setup ? ` · ${t.setup}` : ''}
+            {t.time || '--:--'} · {ls.count}× layer{ls.count === 1 ? '' : 's'}{isMixed(t) ? ' · buy + sell' : ''} · {lotsFmt(ls.lots)} lots{t.setup ? ` · ${t.setup}` : ''}
           </div>
           {t.tags.length > 0 && (
             <div className="mt-2 flex flex-wrap gap-1">
@@ -73,7 +73,7 @@ function TradeCard({ t, open, onToggle, onEdit, onCopy, onDelete, onReport, cur,
             <div className="space-y-4">
               <div className="grid grid-cols-3 gap-2 font-mono text-xs sm:grid-cols-4">
                 {[
-                  ['Avg entry', ls.avg == null ? '—' : priceFmt(round(ls.avg, 3))],
+                  ['Avg entry', ls.avg == null || isMixed(t) ? '—' : priceFmt(round(ls.avg, 3))],
                   ['Exit', priceFmt(t.exitPrice)],
                   ['Stop loss', priceFmt(t.sl)],
                   ['Take profit', priceFmt(t.tp)],
@@ -110,7 +110,7 @@ function TradeCard({ t, open, onToggle, onEdit, onCopy, onDelete, onReport, cur,
                           const lp = layerPnl(l, t, t.contractSize);
                           return (
                             <tr key={l.id} className="num">
-                              <td className="px-3 py-1.5 text-zinc-600">{i + 1}</td>
+                              <td className={cx('px-3 py-1.5', isMixed(t) ? (layerDir(l, t) === 'BUY' ? 'text-emerald-400' : 'text-rose-400') : 'text-zinc-600')}>{isMixed(t) ? `${i + 1} ${layerDir(l, t) === 'BUY' ? '▲' : '▼'}` : i + 1}</td>
                               <td className="px-3 py-1.5 text-right text-zinc-200">{priceFmt(l.price)}</td>
                               <td className="px-3 py-1.5 text-right text-zinc-400">{lotsFmt(l.lots)}</td>
                               <td className="px-3 py-1.5 text-right text-zinc-400">{priceFmt(l.exit ?? t.exitPrice)}</td>
@@ -122,7 +122,7 @@ function TradeCard({ t, open, onToggle, onEdit, onCopy, onDelete, onReport, cur,
                       <tfoot className="border-t border-white/[0.08] bg-white/[0.02]">
                         <tr className="num">
                           <td className="px-3 py-2 text-zinc-500">Σ</td>
-                          <td className="px-3 py-2 text-right text-zinc-200">{ls.avg == null ? '—' : priceFmt(round(ls.avg, 3))}</td>
+                          <td className="px-3 py-2 text-right text-zinc-200">{ls.avg == null || isMixed(t) ? '—' : priceFmt(round(ls.avg, 3))}</td>
                           <td className="px-3 py-2 text-right text-zinc-200">{lotsFmt(ls.lots)}</td>
                           <td />
                           <td className="px-3 py-2 text-right">

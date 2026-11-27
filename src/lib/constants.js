@@ -36,6 +36,7 @@ export const DEFAULT_SETTINGS = {
   riskWarnPct: 2,
   countWeekends: false,
   weeklyTargetPct: 0,
+  brokerOffsetHours: 8,
   customTags: [],
   rules: DEFAULT_RULES,
 };
